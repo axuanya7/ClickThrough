@@ -45,11 +45,18 @@ for a in A_Args {
 customDir := Trim(customDir, '"')
 
 LocalAppData := EnvGet("LOCALAPPDATA")
-InstallDir  := (customDir != "") ? ResolveInstallDir(customDir) : LocalAppData "\Programs\" APPNAME
-ExePath     := InstallDir "\" APPNAME ".exe"
-UninstPath  := InstallDir "\Uninstall.exe"
-UninstKey   := "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\" APPNAME
-RunKey      := "HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
+UninstKey    := "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\" APPNAME
+RunKey       := "HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
+existingDir  := ""
+try existingDir := Trim(RegRead(UninstKey, "InstallLocation"))
+if (customDir != "")
+    InstallDir := ResolveInstallDir(customDir)
+else if (existingDir != "" && DirExist(existingDir))
+    InstallDir := RTrim(existingDir, "\/")
+else
+    InstallDir := LocalAppData "\Programs\" APPNAME
+ExePath      := InstallDir "\" APPNAME ".exe"
+UninstPath   := InstallDir "\Uninstall.exe"
 
 if updateMode {
     makeDesk := false                       ; 升级时不动快捷方式
@@ -230,7 +237,12 @@ DoInstall() {
         }
         if ProcessExist(APPNAME ".exe") {
             SetupLog("等待超时，强制关闭（等了 " waited "ms）")
-            try ProcessClose(APPNAME ".exe")
+            loop 10 {
+                if !ProcessExist(APPNAME ".exe")
+                    break
+                try ProcessClose(APPNAME ".exe")
+                Sleep(150)
+            }
             waited := 0
             while (ProcessExist(APPNAME ".exe") && waited < 8000) {
                 Sleep(200)

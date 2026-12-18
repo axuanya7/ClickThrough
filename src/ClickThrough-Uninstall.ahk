@@ -91,8 +91,11 @@ for name in OwnFiles {
 ;--- 5. 目录是空的才删，非空说明里面还有用户自己的东西，保留 ---
 remaining := 0
 if DirExist(InstallDir) {
-    loop files, InstallDir "\*", "FD"
+    loop files, InstallDir "\*", "FD" {
+        if (StrLower(A_LoopFileName) = StrLower(A_ScriptName))
+            continue
         remaining++
+    }
 }
 dirKept := (remaining > 0)
 
@@ -122,7 +125,7 @@ try {
 
 if !silent {
     msg := APPNAME " 已卸载。"
-    if !dirKept
+    if dirKept
         msg .= "`n`n安装目录里还有其它文件，已原样保留：`n" InstallDir
     msg .= "`n`n想重新用的话，到 release 页重新下载：`n" RepoWeb
     MsgTop(msg, "卸载完成", "Iconi T15")
