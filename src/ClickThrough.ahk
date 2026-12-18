@@ -58,6 +58,10 @@ PinWindows  := Map()
 PinsHidden  := false
 Snipping    := false
 PinMsgHooksInstalled := false
+PinHistDir  := Dir "\pin-history"
+PinHistory  := []
+PinHistMax  := 30
+SelectedHistId := ""
 
 if (A_Args.Length > 0) {
     switch A_Args[1] {
@@ -104,6 +108,7 @@ MainMode() {
     }
 
     TrimLogFile()
+    LoadPinHistory()
     OnExit(OnExitHandler)
 
     n := CleanupAll()
@@ -167,7 +172,8 @@ BuildTrayMenu() {
     m.Add(hdr, (*) => OpenSettings())
     m.Disable(hdr)
     m.Add()
-    m.Add("系统设置(&S)…", (*) => OpenSettings())
+    m.Add("系统设置(&S)…", (*) => OpenSettings(1))
+    m.Add("截图置顶与历史(&P)…", (*) => OpenSettings(2))
     if !A_IsAdmin
         m.Add("以管理员身份重启(&R)", RestartAsAdmin)
     m.Add("检查更新(&U)…", (*) => CheckUpdate(true))
@@ -428,12 +434,15 @@ ClearBottomTarget(*) {
 ;==================================================================
 ;  系统设置窗口
 ;==================================================================
-OpenSettings(*) {
-    global SettingsGui, SettingsUi, IniFile, APPNAME, AppVer, RepoWeb, alphaCustom, PinWindows
+OpenSettings(initialTab := 1) {
+    global SettingsGui, SettingsUi, IniFile, APPNAME, AppVer, alphaCustom
 
     if (SettingsGui) {
         try {
+            if (initialTab = 1 || initialTab = 2)
+                SettingsUi.tab.Choose(initialTab)
             RefreshSettingsStatus()
+            RefreshPinHistoryUi()
             WinActivate(SettingsGui)
             return
         } catch {
@@ -449,100 +458,152 @@ OpenSettings(*) {
     g.MarginX := 16
     g.MarginY := 12
 
-    ;--- 顶部状态栏 ---
+    ;--- 顶部统一状态栏 ---
     g.SetFont("s13 Bold", "Microsoft YaHei UI")
-    g.Add("Text", "x16 y12 w180 c111827", APPNAME)
+    g.Add("Text", "x16 y10 w130 c111827", APPNAME)
     g.SetFont("s9", "Microsoft YaHei UI")
-    g.Add("Text", "x142 y18 w90 c6B7280", "v" AppVer)
+    g.Add("Text", "x142 y16 w74 c6B7280", "v" AppVer)
 
-    txtLockStatus := g.Add("Text", "x240 y17 w130 c6B7280", "○ 未锁定")
-    txtPrivStatus := g.Add("Text", "x375 y17 w115 cD97706", A_IsAdmin ? "● 管理员模式" : "● 普通权限")
-    btnAdmin := g.Add("Button", "x492 y12 w92 h26", "提权重启")
+    txtLockStatus := g.Add("Text", "x222 y15 w126 c6B7280", "○ 未锁定")
+    txtPrivStatus := g.Add("Text", "x352 y15 w106 cD97706", A_IsAdmin ? "● 管理员模式" : "● 普通权限")
+    btnAdmin := g.Add("Button", "x462 y10 w88 h26", "提权重启")
     if A_IsAdmin
         btnAdmin.Visible := false
-    txtPinCount := g.Add("Text", "x592 y17 w92 Right c2563EB", "贴图：0 张")
+    txtPinCount := g.Add("Text", "x558 y15 w186 Right c2563EB", "贴图：显示 0 / 历史 0")
 
-    ;--- 卡片 1：穿透窗口 ---
-    g.SetFont("s9 Bold", "Microsoft YaHei UI")
-    g.Add("GroupBox", "x16 y48 w668 h168 c374151", "窗口穿透设置（Ctrl+Alt+D 锁定/解锁）")
-
-    g.SetFont("s9", "Microsoft YaHei UI")
-    g.Add("Text", "x30 y74 w280 c111827", "顶层窗口 —— 浮在上面看（点击直接穿透）")
+    ;--- 双分区 Tab3 ---
     g.SetFont("s10", "Microsoft YaHei UI")
-    edTop := g.Add("Edit", "x30 y94 w540 ReadOnly BackgroundWhite", "")
-    btnTop := g.Add("Button", "x580 y93 w90 h26", "选择…")
+    tab := g.Add("Tab3", "x16 y46 w728 h464", ["  窗口穿透  ", "  截图置顶  "])
 
-    g.SetFont("s9", "Microsoft YaHei UI")
-    g.Add("Text", "x30 y128 w340 c111827", "底层窗口 —— 点击穿透后落到的窗口（可选，如游戏）")
-    g.SetFont("s10", "Microsoft YaHei UI")
-    edBottom := g.Add("Edit", "x30 y148 w540 ReadOnly BackgroundWhite", "")
-    btnBottom := g.Add("Button", "x580 y147 w90 h26", "选择…")
+    ;==================== 分区 1：窗口穿透 ====================
+    tab.UseTab(1)
 
-    g.SetFont("s9", "Microsoft YaHei UI")
-    btnSwap := g.Add("Button", "x30 y182 w130 h25", "⇅ 互换顶层 / 底层")
-    btnClearBottom := g.Add("Button", "x168 y182 w96 h25", "清空底层")
-    g.Add("Text", "x278 y186 w392 Right c6B7280", "快捷键：Ctrl+Alt+1 选底层 · Ctrl+Alt+2 选顶层")
-
-    ;--- 卡片 2：透明度与启动 ---
     g.SetFont("s9 Bold", "Microsoft YaHei UI")
-    g.Add("GroupBox", "x16 y226 w668 h106 c374151", "透明度与启动选项")
+    g.Add("GroupBox", "x32 y84 w696 h180 c374151", "穿透目标窗口（Ctrl+Alt+D 锁定/解锁）")
 
     g.SetFont("s9", "Microsoft YaHei UI")
-    g.Add("Text", "x30 y252 w124 c111827", "中间档不透明度：")
-    slAlpha := g.Add("Slider", "x154 y248 w250 Range1-99 ToolTip", alphaCustom)
-    edAlpha := g.Add("Edit", "x412 y249 w48 Number Center", alphaCustom)
-    g.Add("Text", "x464 y252 w20 c6B7280", "%")
-    bAlpha := g.Add("Button", "x492 y248 w72 h25", "应用")
-    g.Add("Text", "x572 y252 w100 Right c6B7280", "Ctrl+Alt+S 循环")
-
-    cbAutoStart := g.Add("CheckBox", "x30 y292 w160", "开机自动启动")
-    cbAutoLock  := g.Add("CheckBox", "x200 y292 w280", "启动后自动锁定（需先设置顶层窗口）")
-    g.Add("Text", "x486 y294 w186 Right c6B7280", "0% → 自定义 → 100%")
-
-    ;--- 卡片 3：截图置顶贴图 ---
-    g.SetFont("s9 Bold", "Microsoft YaHei UI")
-    g.Add("GroupBox", "x16 y342 w668 h106 c374151", "截图置顶贴图（Ctrl+Alt+A 框选 · Ctrl+Alt+V 贴剪贴板 · Ctrl+Alt+H 显隐）")
-
-    g.SetFont("s9", "Microsoft YaHei UI")
-    g.Add("Text", "x30 y368 w640 c4B5563", "贴图操作：左键拖动 · 滚轮缩放 · Ctrl+滚轮调透明度 · 双击或 Esc 关闭 · 右键菜单（支持单张鼠标穿透）")
-
-    bSnip      := g.Add("Button", "x30 y398 w116 h28", "截图并置顶")
-    bPinClip   := g.Add("Button", "x154 y398 w116 h28", "贴剪贴板图片")
-    bTogglePin := g.Add("Button", "x278 y398 w106 h28", "显示/隐藏贴图")
-    bUnclickPin := g.Add("Button", "x392 y398 w130 h28", "取消全部贴图穿透")
-    bClosePins := g.Add("Button", "x530 y398 w124 h28", "关闭全部贴图")
-
-    ;--- 底部操作栏 ---
+    g.Add("Text", "x46 y110 w360 c111827", "顶层窗口 —— 浮在上面看（点击直接穿透到下层）")
     g.SetFont("s10", "Microsoft YaHei UI")
-    bLock  := g.Add("Button", "x16 y464 w146 h32", "立即锁定 / 解锁")
-    bLog   := g.Add("Button", "x172 y464 w100 h32", "打开日志")
-    bUpd   := g.Add("Button", "x282 y464 w104 h32", "检查更新")
-    bAbout := g.Add("Button", "x396 y464 w88 h32", "关于")
-    bClose := g.Add("Button", "x584 y464 w100 h32 Default", "关闭")
+    edTop := g.Add("Edit", "x46 y130 w564 ReadOnly BackgroundWhite", "")
+    btnTop := g.Add("Button", "x620 y129 w92 h26", "选择…")
 
-    g.SetFont("s8", "Microsoft YaHei UI")
-    g.Add("Text", "x16 y506 w668 c6B7280", "热键：Ctrl+Alt+1 底层 · 2 顶层 · D 锁定 · S 透明度 · A 截图贴图 · V 贴剪贴板 · H 显隐贴图 · Q 退出   |   " RepoWeb)
+    g.SetFont("s9", "Microsoft YaHei UI")
+    g.Add("Text", "x46 y166 w420 c111827", "底层窗口 —— 点击穿透后落到的窗口（可选，如游戏）")
+    g.SetFont("s10", "Microsoft YaHei UI")
+    edBottom := g.Add("Edit", "x46 y186 w564 ReadOnly BackgroundWhite", "")
+    btnBottom := g.Add("Button", "x620 y185 w92 h26", "选择…")
+
+    g.SetFont("s9", "Microsoft YaHei UI")
+    btnSwap := g.Add("Button", "x46 y224 w138 h26", "⇅ 互换顶层 / 底层")
+    btnClearBottom := g.Add("Button", "x192 y224 w96 h26", "清空底层")
+    g.Add("Text", "x300 y229 w412 Right c6B7280", "快捷键：Ctrl+Alt+1 选底层 · Ctrl+Alt+2 选顶层")
+
+    g.SetFont("s9 Bold", "Microsoft YaHei UI")
+    g.Add("GroupBox", "x32 y274 w696 h114 c374151", "透明度与启动选项")
+
+    g.SetFont("s9", "Microsoft YaHei UI")
+    g.Add("Text", "x46 y302 w124 c111827", "中间档不透明度：")
+    slAlpha := g.Add("Slider", "x170 y298 w276 Range1-99 ToolTip", alphaCustom)
+    edAlpha := g.Add("Edit", "x454 y299 w48 Number Center", alphaCustom)
+    g.Add("Text", "x506 y302 w20 c6B7280", "%")
+    bAlpha := g.Add("Button", "x534 y298 w74 h26", "应用")
+    g.Add("Text", "x614 y302 w98 Right c6B7280", "Ctrl+Alt+S 循环")
+
+    cbAutoStart := g.Add("CheckBox", "x46 y344 w160", "开机自动启动")
+    cbAutoLock  := g.Add("CheckBox", "x216 y344 w290", "启动后自动锁定（需先设置顶层窗口）")
+    g.Add("Text", "x516 y346 w196 Right c6B7280", "三档：0% → 自定义 → 100%")
+
+    g.SetFont("s9 Bold", "Microsoft YaHei UI")
+    g.Add("GroupBox", "x32 y398 w696 h94 c374151", "快捷控制")
+
+    g.SetFont("s10", "Microsoft YaHei UI")
+    bLock := g.Add("Button", "x46 y428 w196 h36", "立即锁定 (Ctrl+Alt+D)")
+    g.SetFont("s9", "Microsoft YaHei UI")
+    g.Add("Text", "x256 y430 w456 c4B5563", "提示：锁定后会置顶顶层窗口并使其鼠标穿透；`n若目标窗口为管理员权限，请点击右上角「提权重启」。")
+
+    ;==================== 分区 2：截图置顶 ====================
+    tab.UseTab(2)
+
+    g.SetFont("s9", "Microsoft YaHei UI")
+    bSnip       := g.Add("Button", "x32 y84 w164 h28", "框选截图置顶 (Ctrl+Alt+A)")
+    bPinClip    := g.Add("Button", "x204 y84 w138 h28", "贴剪贴板 (Ctrl+Alt+V)")
+    bToggleAll  := g.Add("Button", "x350 y84 w156 h28", "隐藏/显示全部 (Ctrl+Alt+H)")
+    bUnclickPin := g.Add("Button", "x514 y84 w104 h28", "取消全部穿透")
+    bClosePins  := g.Add("Button", "x624 y84 w104 h28", "关闭全部显示")
+
+    lvHist := g.Add("ListView", "x32 y122 w396 h324 Grid -Multi", ["状态", "时间", "尺寸", "来源"])
+    lvHist.ModifyCol(1, 68)
+    lvHist.ModifyCol(2, 114)
+    lvHist.ModifyCol(3, 96)
+    lvHist.ModifyCol(4, 92)
+
+    g.SetFont("s9 Bold", "Microsoft YaHei UI")
+    g.Add("GroupBox", "x438 y116 w290 h330 c374151", "图片预览与单张操作")
+
+    g.SetFont("s9", "Microsoft YaHei UI")
+    picPreview := g.Add("Picture", "x450 y140 w266 h188 +0xE Border", "")
+    txtPreviewEmpty := g.Add("Text", "x454 y218 w258 Center c6B7280", "暂无截图记录`n按 Ctrl+Alt+A 框选或 Ctrl+Alt+V 贴图")
+    txtHistMeta := g.Add("Text", "x450 y334 w266 c4B5563", "未选中记录")
+
+    bHistToggle := g.Add("Button", "x450 y360 w84 h28", "显示 / 隐藏")
+    bHistClick  := g.Add("Button", "x541 y360 w84 h28", "鼠标穿透")
+    bHistCopy   := g.Add("Button", "x632 y360 w84 h28", "复制图片")
+    bHistSave   := g.Add("Button", "x450 y396 w84 h28", "另存 PNG")
+    bHistDel    := g.Add("Button", "x541 y396 w84 h28", "删除记录")
+    bHistClear  := g.Add("Button", "x632 y396 w84 h28", "清空历史")
+
+    cbCopyOnSnip := g.Add("CheckBox", "x32 y458 w240", "框选截图后同时复制到剪贴板")
+    g.Add("Text", "x280 y460 w448 Right c6B7280", "贴图操作：拖动 · 滚轮缩放 · Ctrl+滚轮透明度 · 双击/Esc 隐藏或关闭")
+
+    tab.UseTab()
+
+    ;--- 底部公共操作栏 ---
+    g.SetFont("s10", "Microsoft YaHei UI")
+    bLog   := g.Add("Button", "x16 y520 w100 h32", "打开日志")
+    bUpd   := g.Add("Button", "x126 y520 w104 h32", "检查更新")
+    bAbout := g.Add("Button", "x240 y520 w88 h32", "关于")
+    bClose := g.Add("Button", "x644 y520 w100 h32 Default", "关闭")
 
     SettingsUi := {
         gui: g,
+        tab: tab,
         edTop: edTop,
         edBottom: edBottom,
         txtLockStatus: txtLockStatus,
         txtPrivStatus: txtPrivStatus,
         btnAdmin: btnAdmin,
         txtPinCount: txtPinCount,
-        bLock: bLock
+        bLock: bLock,
+        lvHist: lvHist,
+        picPreview: picPreview,
+        txtPreviewEmpty: txtPreviewEmpty,
+        txtHistMeta: txtHistMeta,
+        bHistToggle: bHistToggle,
+        bHistClick: bHistClick,
+        bHistCopy: bHistCopy,
+        bHistSave: bHistSave,
+        bHistDel: bHistDel,
+        bHistClear: bHistClear,
+        bToggleAll: bToggleAll,
+        previewHbm: 0,
+        histRowIds: []
     }
 
     onClose(*) {
         global SettingsGui, SettingsUi
+        if IsObject(SettingsUi) && SettingsUi.previewHbm {
+            try SendMessage(0x0172, 0, 0, SettingsUi.picPreview.Hwnd)
+            try DllCall("DeleteObject", "Ptr", SettingsUi.previewHbm)
+            SettingsUi.previewHbm := 0
+        }
         SettingsGui := 0
         SettingsUi := 0
         g.Destroy()
     }
 
-    cbAutoStart.Value := IsAutoStartEnabled()
-    cbAutoLock.Value  := (IniRead(IniFile, "app", "auto_lock", "0") = "1")
+    cbAutoStart.Value  := IsAutoStartEnabled()
+    cbAutoLock.Value   := (IniRead(IniFile, "app", "auto_lock", "0") = "1")
+    cbCopyOnSnip.Value := (IniRead(IniFile, "pin", "copy_on_snip", "1") = "1")
 
     slAlpha.OnEvent("Change", (*) => (edAlpha.Value := slAlpha.Value))
     edAlpha.OnEvent("Change", (*) => (
@@ -559,13 +620,36 @@ OpenSettings(*) {
 
     cbAutoStart.OnEvent("Click", (ctrl, *) => (!SetAutoStart(ctrl.Value) ? (ctrl.Value := IsAutoStartEnabled()) : 0))
     cbAutoLock.OnEvent("Click", (ctrl, *) => SetAutoLock(ctrl.Value))
+    cbCopyOnSnip.OnEvent("Click", (ctrl, *) => SetCopyOnSnip(ctrl.Value))
     bAlpha.OnEvent("Click", (*) => RunNormalThenRestore(g, () => SetAlphaCustom(edAlpha.Value)))
 
     bSnip.OnEvent("Click", (*) => (g.Hide(), Sleep(160), StartScreenSnip(), (SettingsGui ? g.Show() : 0)))
     bPinClip.OnEvent("Click", (*) => PinFromClipboard())
-    bTogglePin.OnEvent("Click", (*) => ToggleAllPinsVisible())
+    bToggleAll.OnEvent("Click", (*) => ToggleAllPinsVisible())
     bUnclickPin.OnEvent("Click", (*) => ClearAllPinsClickThrough())
     bClosePins.OnEvent("Click", (*) => CloseAllPins())
+
+    lvHist.OnEvent("ItemSelect", (*) => OnHistoryRowChanged())
+    lvHist.OnEvent("Click", (*) => OnHistoryRowChanged())
+    lvHist.OnEvent("DoubleClick", (*) => (
+        (item := GetSelectedHistoryItem()) ? TogglePinByHist(item) : 0
+    ))
+    bHistToggle.OnEvent("Click", (*) => (
+        (item := GetSelectedHistoryItem()) ? TogglePinByHist(item) : Tip("请先选择一条历史截图")
+    ))
+    bHistClick.OnEvent("Click", (*) => (
+        (item := GetSelectedHistoryItem()) ? ToggleHistClickThrough(item) : Tip("请先选择一条历史截图")
+    ))
+    bHistCopy.OnEvent("Click", (*) => (
+        (item := GetSelectedHistoryItem()) ? CopyHistToClipboard(item) : Tip("请先选择一条历史截图")
+    ))
+    bHistSave.OnEvent("Click", (*) => (
+        (item := GetSelectedHistoryItem()) ? SaveHistToPng(item) : Tip("请先选择一条历史截图")
+    ))
+    bHistDel.OnEvent("Click", (*) => (
+        (item := GetSelectedHistoryItem()) ? DeleteHistoryItem(item) : Tip("请先选择一条历史截图")
+    ))
+    bHistClear.OnEvent("Click", (*) => ClearPinHistory())
 
     bLock.OnEvent("Click", (*) => (
         RunNormalThenRestore(g, () => ToggleOverlay(), false),
@@ -578,12 +662,21 @@ OpenSettings(*) {
     g.OnEvent("Close", onClose)
     g.OnEvent("Escape", onClose)
 
+    if (initialTab = 1 || initialTab = 2)
+        tab.Choose(initialTab)
     RefreshSettingsStatus()
-    g.Show("w700 h530")
+    RefreshPinHistoryUi()
+    g.Show("w760 h566")
+}
+
+SetCopyOnSnip(on) {
+    global IniFile
+    IniWrite(on ? 1 : 0, IniFile, "pin", "copy_on_snip")
+    Log("框选截图同时复制剪贴板 " (on ? "已开启" : "已关闭"))
 }
 
 RefreshSettingsStatus() {
-    global SettingsUi, TopExe, TopTitle, BottomExe, BottomTitle, lockedHwnd, PinWindows
+    global SettingsUi, TopExe, TopTitle, BottomExe, BottomTitle, lockedHwnd, PinWindows, PinHistory
     if !IsObject(SettingsUi)
         return
     try {
@@ -611,7 +704,123 @@ RefreshSettingsStatus() {
             SettingsUi.btnAdmin.Visible := true
         }
 
-        SettingsUi.txtPinCount.Value := "贴图：" PinWindows.Count " 张"
+        visCnt := 0
+        for _, pin in PinWindows {
+            if !pin.hidden
+                visCnt++
+        }
+        SettingsUi.txtPinCount.Value := "贴图：显示 " visCnt " / 历史 " PinHistory.Length
+        SettingsUi.bToggleAll.Text := (visCnt > 0 ? "隐藏全部 (Ctrl+Alt+H)" : "显示全部 (Ctrl+Alt+H)")
+    }
+}
+
+FindHistoryById(id) {
+    global PinHistory
+    for item in PinHistory {
+        if (item.id = id)
+            return item
+    }
+    return 0
+}
+
+GetSelectedHistoryItem() {
+    global SettingsUi, SelectedHistId
+    if !IsObject(SettingsUi)
+        return 0
+    row := SettingsUi.lvHist.GetNext()
+    if (row > 0 && row <= SettingsUi.histRowIds.Length) {
+        SelectedHistId := SettingsUi.histRowIds[row]
+        return FindHistoryById(SelectedHistId)
+    }
+    return SelectedHistId != "" ? FindHistoryById(SelectedHistId) : 0
+}
+
+OnHistoryRowChanged() {
+    item := GetSelectedHistoryItem()
+    UpdateHistoryPreview(item)
+}
+
+RefreshPinHistoryUi() {
+    global SettingsUi, PinHistory, PinWindows, SelectedHistId
+    if !IsObject(SettingsUi)
+        return
+    try {
+        lv := SettingsUi.lvHist
+        lv.Opt("-Redraw")
+        lv.Delete()
+        SettingsUi.histRowIds := []
+
+        selRow := 0
+        for idx, item in PinHistory {
+            stateText := "未显示"
+            if (item.hwnd && PinWindows.Has(item.hwnd)) {
+                pin := PinWindows[item.hwnd]
+                if pin.hidden
+                    stateText := "已隐藏"
+                else if pin.clickThrough
+                    stateText := "穿透中"
+                else
+                    stateText := "显示中"
+            }
+            lv.Add(, stateText, item.timeStr, item.w "×" item.h, item.source)
+            SettingsUi.histRowIds.Push(item.id)
+            if (item.id = SelectedHistId)
+                selRow := idx
+        }
+        if (selRow = 0 && PinHistory.Length > 0) {
+            selRow := 1
+            SelectedHistId := PinHistory[1].id
+        } else if (PinHistory.Length = 0) {
+            SelectedHistId := ""
+        }
+        if (selRow > 0)
+            lv.Modify(selRow, "Select Focus Vis")
+        lv.Opt("+Redraw")
+        UpdateHistoryPreview(selRow > 0 ? PinHistory[selRow] : 0)
+    }
+}
+
+UpdateHistoryPreview(item) {
+    global SettingsUi, PinWindows
+    if !IsObject(SettingsUi)
+        return
+    try {
+        oldHbm := SettingsUi.previewHbm
+        if (IsObject(item) && FileExist(item.path)) {
+            pBmp := Gdip.LoadFile(item.path)
+            if pBmp {
+                newHbm := Gdip.RenderPreviewHBitmap(pBmp, 266, 188)
+                Gdip.Dispose(pBmp)
+                if newHbm {
+                    SettingsUi.picPreview.Visible := true
+                    SettingsUi.txtPreviewEmpty.Visible := false
+                    SendMessage(0x0172, 0, newHbm, SettingsUi.picPreview.Hwnd)
+                    SettingsUi.previewHbm := newHbm
+                    if oldHbm
+                        DllCall("DeleteObject", "Ptr", oldHbm)
+                }
+            }
+            isShown := (item.hwnd && PinWindows.Has(item.hwnd) && !PinWindows[item.hwnd].hidden)
+            isClick := (item.hwnd && PinWindows.Has(item.hwnd) && PinWindows[item.hwnd].clickThrough)
+            SettingsUi.txtHistMeta.Value := item.source " · " item.w "×" item.h " · " item.timeStr
+            SettingsUi.bHistToggle.Text := isShown ? "隐藏贴图" : "显示置顶"
+            SettingsUi.bHistClick.Text := isClick ? "取消穿透" : "鼠标穿透"
+            for b in [SettingsUi.bHistToggle, SettingsUi.bHistClick, SettingsUi.bHistCopy, SettingsUi.bHistSave, SettingsUi.bHistDel]
+                b.Enabled := true
+            SettingsUi.bHistClear.Enabled := true
+            return
+        }
+        SendMessage(0x0172, 0, 0, SettingsUi.picPreview.Hwnd)
+        SettingsUi.previewHbm := 0
+        if oldHbm
+            DllCall("DeleteObject", "Ptr", oldHbm)
+        SettingsUi.picPreview.Visible := false
+        SettingsUi.txtPreviewEmpty.Visible := true
+        SettingsUi.txtHistMeta.Value := "暂无历史记录"
+        SettingsUi.bHistToggle.Text := "显示 / 隐藏"
+        SettingsUi.bHistClick.Text := "鼠标穿透"
+        for b in [SettingsUi.bHistToggle, SettingsUi.bHistClick, SettingsUi.bHistCopy, SettingsUi.bHistSave, SettingsUi.bHistDel, SettingsUi.bHistClear]
+            b.Enabled := false
     }
 }
 
@@ -1039,7 +1248,8 @@ UnlockMode() {
 ;==================================================================
 SettingsMode() {
     global SettingsGui
-    OpenSettings()
+    LoadPinHistory()
+    OpenSettings(1)
     SetTimer(WatchSettingsClosed, 400)
 }
 
@@ -1167,7 +1377,7 @@ class Gdip {
         return pOut
     }
 
-    static CreateHBitmap(pBitmap, bg := 0xFF000000) {
+    static CreateHBitmap(pBitmap, bg := 0xFFFFFFFF) {
         hbm := 0
         DllCall("gdiplus\GdipCreateHBITMAPFromBitmap", "UPtr", pBitmap, "Ptr*", &hbm, "UInt", bg)
         return hbm
@@ -1184,35 +1394,193 @@ class Gdip {
             DllCall("gdiplus\GdipDisposeImage", "UPtr", pBitmap)
     }
 
-    static FromClipboard() {
+    ; 统一转为不透明 32bppARGB（白底合成），彻底解决 32bpp 零 Alpha 或透明 PNG 黑屏问题
+    static NormalizeOpaque(pSrc) {
         this.Startup()
-        if DllCall("IsClipboardFormatAvailable", "UInt", 2) { ; CF_BITMAP
-            if DllCall("OpenClipboard", "Ptr", 0) {
-                hbm := DllCall("GetClipboardData", "UInt", 2, "Ptr")
-                pBitmap := 0
-                if hbm
-                    DllCall("gdiplus\GdipCreateBitmapFromHBITMAP", "UPtr", hbm, "Ptr", 0, "UPtr*", &pBitmap)
-                DllCall("CloseClipboard")
-                if pBitmap {
-                    this.GetSize(pBitmap, &w, &h)
-                    pCopy := this.CloneCrop(pBitmap, 0, 0, w, h)
-                    this.Dispose(pBitmap)
-                    return pCopy
+        if !pSrc
+            return 0
+        this.GetSize(pSrc, &w, &h)
+        if (w <= 0 || h <= 0)
+            return 0
+        pf := 0
+        DllCall("gdiplus\GdipGetImagePixelFormat", "UPtr", pSrc, "Int*", &pf)
+        pUse := pSrc
+        needDisposeUse := false
+
+        if (pf & 0x00040000) { ; PixelFormatAlpha
+            anyAlpha := false
+            anyRgb := false
+            stepX := Max(1, w // 8)
+            stepY := Max(1, h // 8)
+            y := 0
+            while (y < h && !anyAlpha) {
+                x := 0
+                while (x < w) {
+                    px := 0
+                    DllCall("gdiplus\GdipBitmapGetPixel", "UPtr", pSrc, "Int", x, "Int", y, "UInt*", &px)
+                    if ((px >> 24) & 0xFF) > 0 {
+                        anyAlpha := true
+                        break
+                    }
+                    if (px & 0x00FFFFFF) != 0
+                        anyRgb := true
+                    x += stepX
+                }
+                y += stepY
+            }
+            if (!anyAlpha && anyRgb) {
+                pFixed := 0
+                ; PixelFormat24bppRGB = 0x21808，剥离损坏的全 0 Alpha 通道
+                DllCall("gdiplus\GdipCloneBitmapAreaI", "Int", 0, "Int", 0, "Int", w, "Int", h, "Int", 0x21808, "UPtr", pSrc, "UPtr*", &pFixed)
+                if pFixed {
+                    pUse := pFixed
+                    needDisposeUse := true
                 }
             }
         }
+
+        pOut := 0
+        DllCall("gdiplus\GdipCreateBitmapFromScan0", "Int", w, "Int", h, "Int", 0, "Int", 0x26200A, "Ptr", 0, "UPtr*", &pOut)
+        if pOut {
+            pGfx := 0
+            DllCall("gdiplus\GdipGetImageGraphicsContext", "UPtr", pOut, "UPtr*", &pGfx)
+            DllCall("gdiplus\GdipGraphicsClear", "UPtr", pGfx, "UInt", 0xFFFFFFFF)
+            DllCall("gdiplus\GdipDrawImageRectI", "UPtr", pGfx, "UPtr", pUse, "Int", 0, "Int", 0, "Int", w, "Int", h)
+            DllCall("gdiplus\GdipDeleteGraphics", "UPtr", pGfx)
+        }
+        if needDisposeUse
+            this.Dispose(pUse)
+        return pOut
+    }
+
+    static LoadFile(filePath) {
+        this.Startup()
+        if !FileExist(filePath)
+            return 0
+        pFile := 0
+        DllCall("gdiplus\GdipCreateBitmapFromFile", "WStr", filePath, "UPtr*", &pFile)
+        if !pFile
+            return 0
+        pOut := this.NormalizeOpaque(pFile)
+        this.Dispose(pFile)
+        return pOut
+    }
+
+    static RenderPreviewHBitmap(pBitmap, boxW, boxH, bgColor := 0xFFE8ECF1) {
+        this.Startup()
+        this.GetSize(pBitmap, &w, &h)
+        if (w <= 0 || h <= 0)
+            return 0
+        scale := Min((boxW - 8) / w, (boxH - 8) / h)
+        drawW := Max(1, Round(w * scale))
+        drawH := Max(1, Round(h * scale))
+        drawX := (boxW - drawW) // 2
+        drawY := (boxH - drawH) // 2
+
+        hdcScr := DllCall("GetDC", "Ptr", 0, "Ptr")
+        hdcMem := DllCall("CreateCompatibleDC", "Ptr", hdcScr, "Ptr")
+        bi := Buffer(40, 0)
+        NumPut("UInt", 40, bi, 0), NumPut("Int", boxW, bi, 4), NumPut("Int", boxH, bi, 8), NumPut("UShort", 1, bi, 12), NumPut("UShort", 32, bi, 14)
+        hbm := DllCall("CreateDIBSection", "Ptr", hdcScr, "Ptr", bi.Ptr, "UInt", 0, "Ptr*", &ppv := 0, "Ptr", 0, "UInt", 0, "Ptr")
+        DllCall("ReleaseDC", "Ptr", 0, "Ptr", hdcScr)
+        if !hbm {
+            DllCall("DeleteDC", "Ptr", hdcMem)
+            return 0
+        }
+        old := DllCall("SelectObject", "Ptr", hdcMem, "Ptr", hbm, "Ptr")
+        pGfx := 0
+        DllCall("gdiplus\GdipCreateFromHDC", "Ptr", hdcMem, "UPtr*", &pGfx)
+        DllCall("gdiplus\GdipGraphicsClear", "UPtr", pGfx, "UInt", bgColor)
+        DllCall("gdiplus\GdipSetInterpolationMode", "UPtr", pGfx, "Int", 7)
+        DllCall("gdiplus\GdipDrawImageRectI", "UPtr", pGfx, "UPtr", pBitmap, "Int", drawX, "Int", drawY, "Int", drawW, "Int", drawH)
+        pPen := 0
+        DllCall("gdiplus\GdipCreatePen1", "UInt", 0xFFCBD5E1, "Float", 1.0, "Int", 2, "UPtr*", &pPen)
+        if pPen {
+            DllCall("gdiplus\GdipDrawRectangleI", "UPtr", pGfx, "UPtr", pPen, "Int", drawX, "Int", drawY, "Int", drawW - 1, "Int", drawH - 1)
+            DllCall("gdiplus\GdipDeletePen", "UPtr", pPen)
+        }
+        DllCall("gdiplus\GdipDeleteGraphics", "UPtr", pGfx)
+        DllCall("SelectObject", "Ptr", hdcMem, "Ptr", old)
+        DllCall("DeleteDC", "Ptr", hdcMem)
+        return hbm
+    }
+
+    static FromClipboard() {
+        this.Startup()
+        fmtPng1 := DllCall("RegisterClipboardFormatW", "WStr", "PNG", "UInt")
+        fmtPng2 := DllCall("RegisterClipboardFormatW", "WStr", "image/png", "UInt")
+
+        if DllCall("OpenClipboard", "Ptr", 0) {
+            pRaw := 0
+            dropPath := ""
+            try {
+                ; 1. 优先读取 PNG 字节流（微信/QQ/浏览器截图常见格式，保留原始色彩与透明通道）
+                pngFmt := DllCall("IsClipboardFormatAvailable", "UInt", fmtPng1) ? fmtPng1
+                       : (DllCall("IsClipboardFormatAvailable", "UInt", fmtPng2) ? fmtPng2 : 0)
+                if pngFmt {
+                    hMem := DllCall("GetClipboardData", "UInt", pngFmt, "Ptr")
+                    sz := hMem ? DllCall("GlobalSize", "Ptr", hMem, "UPtr") : 0
+                    pMem := hMem ? DllCall("GlobalLock", "Ptr", hMem, "Ptr") : 0
+                    if (pMem && sz > 8) {
+                        pStream := DllCall("shlwapi\SHCreateMemStream", "Ptr", pMem, "UInt", sz, "Ptr")
+                        DllCall("GlobalUnlock", "Ptr", hMem)
+                        if pStream {
+                            DllCall("gdiplus\GdipCreateBitmapFromStream", "Ptr", pStream, "UPtr*", &pRaw)
+                            ObjRelease(pStream)
+                        }
+                    } else if pMem {
+                        DllCall("GlobalUnlock", "Ptr", hMem)
+                    }
+                }
+
+                ; 2. 回退 CF_DIB (8)
+                if (!pRaw && DllCall("IsClipboardFormatAvailable", "UInt", 8)) {
+                    hDib := DllCall("GetClipboardData", "UInt", 8, "Ptr")
+                    pDib := hDib ? DllCall("GlobalLock", "Ptr", hDib, "Ptr") : 0
+                    if pDib {
+                        biSize := NumGet(pDib, 0, "UInt")
+                        biBpp  := NumGet(pDib, 14, "UShort")
+                        biComp := NumGet(pDib, 16, "UInt")
+                        biClr  := NumGet(pDib, 32, "UInt")
+                        tblBytes := (biBpp <= 8) ? ((biClr ? biClr : (1 << biBpp)) * 4) : (biComp = 3 ? 12 : 0)
+                        DllCall("gdiplus\GdipCreateBitmapFromGdiDib", "Ptr", pDib, "Ptr", pDib + biSize + tblBytes, "UPtr*", &pRaw)
+                        DllCall("GlobalUnlock", "Ptr", hDib)
+                    }
+                }
+
+                ; 3. 回退 CF_BITMAP (2)
+                if (!pRaw && DllCall("IsClipboardFormatAvailable", "UInt", 2)) {
+                    hbm := DllCall("GetClipboardData", "UInt", 2, "Ptr")
+                    if hbm
+                        DllCall("gdiplus\GdipCreateBitmapFromHBITMAP", "UPtr", hbm, "Ptr", 0, "UPtr*", &pRaw)
+                }
+
+                ; 4. 回退 CF_HDROP (15，资源管理器复制的图片文件)
+                if (!pRaw && DllCall("IsClipboardFormatAvailable", "UInt", 15)) {
+                    hDrop := DllCall("GetClipboardData", "UInt", 15, "Ptr")
+                    if hDrop {
+                        buf := Buffer(1040, 0)
+                        if DllCall("shell32\DragQueryFileW", "Ptr", hDrop, "UInt", 0, "Ptr", buf.Ptr, "UInt", 520, "UInt")
+                            dropPath := StrGet(buf, "UTF-16")
+                    }
+                }
+            } finally {
+                DllCall("CloseClipboard")
+            }
+
+            if pRaw {
+                pOut := this.NormalizeOpaque(pRaw)
+                this.Dispose(pRaw)
+                return pOut
+            }
+            if (dropPath != "" && FileExist(dropPath) && RegExMatch(dropPath, "i)\.(png|jpe?g|bmp|gif|tiff?|webp)$"))
+                return this.LoadFile(dropPath)
+        }
+
         clipText := Trim(A_Clipboard, " `t`r`n`"")
         if (clipText != "" && !InStr(clipText, "`n") && FileExist(clipText)) {
-            if RegExMatch(clipText, "i)\.(png|jpe?g|bmp|gif|tiff?)$") {
-                pFile := 0
-                DllCall("gdiplus\GdipCreateBitmapFromFile", "WStr", clipText, "UPtr*", &pFile)
-                if pFile {
-                    this.GetSize(pFile, &w, &h)
-                    pCopy := (w > 0 && h > 0) ? this.CloneCrop(pFile, 0, 0, w, h) : 0
-                    this.Dispose(pFile)
-                    return pCopy
-                }
-            }
+            if RegExMatch(clipText, "i)\.(png|jpe?g|bmp|gif|tiff?|webp)$")
+                return this.LoadFile(clipText)
         }
         return 0
     }
@@ -1421,9 +1789,16 @@ StartScreenSnip(*) {
         ov.Destroy()
         ov := 0
         if pCrop {
-            CreatePinWindow(pCrop, vx + rx, vy + ry)
-            Log("截图置顶贴图 " rw "x" rh)
-            Tip("已置顶贴图（双击/Esc 关闭 · 滚轮缩放 · 右键更多）")
+            pNorm := Gdip.NormalizeOpaque(pCrop)
+            Gdip.Dispose(pCrop)
+            if pNorm {
+                if (IniRead(IniFile, "pin", "copy_on_snip", "1") = "1")
+                    Gdip.ToClipboard(pNorm)
+                item := AddPinHistory(pNorm, "snip")
+                CreatePinWindow(pNorm, vx + rx, vy + ry, item)
+                Log("截图置顶贴图 " rw "x" rh)
+                Tip("已置顶贴图（双击/Esc 关闭 · 滚轮缩放 · 右键更多）")
+            }
         }
     } finally {
         OnMessage(0x0014, EraseHandler, 0)
@@ -1462,6 +1837,8 @@ InstallPinHooks() {
     global PinMsgHooksInstalled
     if PinMsgHooksInstalled
         return
+    OnMessage(0x0014, PinOnEraseBkgnd)
+    OnMessage(0x000F, PinOnPaint)
     OnMessage(0x0201, PinOnLButtonDown)
     OnMessage(0x0203, PinOnLButtonDblClk)
     OnMessage(0x020A, PinOnMouseWheel)
@@ -1477,6 +1854,78 @@ ResolvePinHwnd(hwnd) {
         return hwnd
     root := DllCall("GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr") ; GA_ROOT = 2
     return PinWindows.Has(root) ? root : 0
+}
+
+PinOnEraseBkgnd(wParam, lParam, msg, hwnd) {
+    global PinWindows
+    return PinWindows.Has(hwnd) ? 1 : ""
+}
+
+PinOnPaint(wParam, lParam, msg, hwnd) {
+    global PinWindows
+    if !PinWindows.Has(hwnd)
+        return
+    pin := PinWindows[hwnd]
+    bw := pin.borderW
+    totW := pin.dispW + 2 * bw
+    totH := pin.dispH + 2 * bw
+
+    ps := Buffer(72, 0)
+    hdc := DllCall("BeginPaint", "Ptr", hwnd, "Ptr", ps.Ptr, "Ptr")
+    rc := Buffer(16, 0)
+    NumPut("Int", 0, rc, 0), NumPut("Int", 0, rc, 4), NumPut("Int", totW, rc, 8), NumPut("Int", totH, rc, 12)
+    hBrush := DllCall("CreateSolidBrush", "UInt", pin.clickThrough ? 0x81B910 : 0xF8BD38, "Ptr") ; BGR: #10B981 / #38BDF8
+    DllCall("FillRect", "Ptr", hdc, "Ptr", rc.Ptr, "Ptr", hBrush)
+    DllCall("DeleteObject", "Ptr", hBrush)
+    if pin.hdcDisp
+        DllCall("gdi32\BitBlt", "Ptr", hdc, "Int", bw, "Int", bw, "Int", pin.dispW, "Int", pin.dispH, "Ptr", pin.hdcDisp, "Int", 0, "Int", 0, "UInt", 0x00CC0020)
+    DllCall("EndPaint", "Ptr", hwnd, "Ptr", ps.Ptr)
+    return 0
+}
+
+RepaintPin(hwnd) {
+    DllCall("InvalidateRect", "Ptr", hwnd, "Ptr", 0, "Int", 0)
+    DllCall("UpdateWindow", "Ptr", hwnd)
+}
+
+BuildPinSurface(pin, dispW, dispH) {
+    Gdip.Startup()
+    prev := DpiEnter()
+    hdcScr := DllCall("GetDC", "Ptr", 0, "Ptr")
+    hdcMem := DllCall("CreateCompatibleDC", "Ptr", hdcScr, "Ptr")
+    bi := Buffer(40, 0)
+    NumPut("UInt", 40, bi, 0), NumPut("Int", dispW, bi, 4), NumPut("Int", dispH, bi, 8), NumPut("UShort", 1, bi, 12), NumPut("UShort", 32, bi, 14)
+    hbm := DllCall("CreateDIBSection", "Ptr", hdcScr, "Ptr", bi.Ptr, "UInt", 0, "Ptr*", &ppv := 0, "Ptr", 0, "UInt", 0, "Ptr")
+    DllCall("ReleaseDC", "Ptr", 0, "Ptr", hdcScr)
+    DpiLeave(prev)
+    if !hbm {
+        DllCall("DeleteDC", "Ptr", hdcMem)
+        return false
+    }
+    old := DllCall("SelectObject", "Ptr", hdcMem, "Ptr", hbm, "Ptr")
+    pGfx := 0
+    DllCall("gdiplus\GdipCreateFromHDC", "Ptr", hdcMem, "UPtr*", &pGfx)
+    DllCall("gdiplus\GdipGraphicsClear", "UPtr", pGfx, "UInt", 0xFFFFFFFF)
+    DllCall("gdiplus\GdipSetInterpolationMode", "UPtr", pGfx, "Int", 7)
+    DllCall("gdiplus\GdipSetSmoothingMode",     "UPtr", pGfx, "Int", 4)
+    DllCall("gdiplus\GdipSetPixelOffsetMode",   "UPtr", pGfx, "Int", 2)
+    DllCall("gdiplus\GdipDrawImageRectI", "UPtr", pGfx, "UPtr", pin.pBitmap, "Int", 0, "Int", 0, "Int", dispW, "Int", dispH)
+    DllCall("gdiplus\GdipDeleteGraphics", "UPtr", pGfx)
+
+    if pin.hdcDisp {
+        if pin.oldDisp
+            DllCall("SelectObject", "Ptr", pin.hdcDisp, "Ptr", pin.oldDisp)
+        DllCall("DeleteDC", "Ptr", pin.hdcDisp)
+    }
+    if pin.hbmDisp
+        DllCall("DeleteObject", "Ptr", pin.hbmDisp)
+
+    pin.hdcDisp := hdcMem
+    pin.hbmDisp := hbm
+    pin.oldDisp := old
+    pin.dispW := dispW
+    pin.dispH := dispH
+    return true
 }
 
 PinOnLButtonDown(wParam, lParam, msg, hwnd) {
@@ -1541,7 +1990,7 @@ PinOnKeyDown(wParam, lParam, msg, hwnd) {
     }
 }
 
-CreatePinWindow(pBitmap, x := "", y := "") {
+CreatePinWindow(pBitmap, x := "", y := "", histItem := 0) {
     global PinWindows, PinsHidden
     if !pBitmap
         return 0
@@ -1554,43 +2003,67 @@ CreatePinWindow(pBitmap, x := "", y := "") {
     }
 
     prev := DpiEnter()
+    MonitorGetWorkArea(1, &ml, &mt, &mr, &mb)
+    workW := mr - ml, workH := mb - mt
+    scale := 1.0
     if (x = "" || y = "") {
-        MonitorGetWorkArea(1, &ml, &mt, &mr, &mb)
-        x := ml + Max(0, (mr - ml - w) // 2)
-        y := mt + Max(0, (mb - mt - h) // 2)
+        if (w > workW * 0.85 || h > workH * 0.85)
+            scale := Max(0.25, Round(Min(workW * 0.85 / w, workH * 0.85 / h), 2))
+    }
+    dispW := Max(24, Round(w * scale))
+    dispH := Max(24, Round(h * scale))
+    if (x = "" || y = "") {
+        x := ml + Max(0, (workW - dispW) // 2)
+        y := mt + Max(0, (workH - dispH) // 2)
     }
 
     borderW := 2
-    g := Gui("-Caption +AlwaysOnTop +ToolWindow -DPIScale +0x02000000 +E0x80000", "ClickThroughPin")
-    g.MarginX := borderW
-    g.MarginY := borderW
-    g.BackColor := "38BDF8"
+    g := Gui("-Caption +AlwaysOnTop +ToolWindow -DPIScale +E0x80000", "ClickThroughPin")
+    g.MarginX := 0
+    g.MarginY := 0
 
-    hbm := Gdip.CreateHBitmap(pBitmap)
-    pic := g.Add("Picture", "x" borderW " y" borderW " w" w " h" h " +0xE", "HBITMAP:*" hbm)
+    pin := {
+        gui: g,
+        pBitmap: pBitmap,
+        hdcDisp: 0,
+        hbmDisp: 0,
+        oldDisp: 0,
+        origW: w,
+        origH: h,
+        dispW: dispW,
+        dispH: dispH,
+        scale: scale,
+        alpha: 255,
+        clickThrough: false,
+        hidden: false,
+        borderW: borderW,
+        histItem: histItem,
+        lastX: x,
+        lastY: y
+    }
+    if !BuildPinSurface(pin, dispW, dispH) {
+        DpiLeave(prev)
+        g.Destroy()
+        Gdip.Dispose(pBitmap)
+        return 0
+    }
+
+    PinWindows[g.Hwnd] := pin
     DllCall("SetLayeredWindowAttributes", "Ptr", g.Hwnd, "UInt", 0, "UChar", 255, "UInt", 2)
 
     g.OnEvent("ContextMenu", (guiObj, *) => ShowPinContextMenu(guiObj.Hwnd))
     g.OnEvent("Escape", (guiObj, *) => ClosePin(guiObj.Hwnd))
     g.OnEvent("Close",  (guiObj, *) => ClosePin(guiObj.Hwnd))
 
-    g.Show("NA x" (x - borderW) " y" (y - borderW) " w" (w + 2 * borderW) " h" (h + 2 * borderW))
+    g.Show("NA x" (x - borderW) " y" (y - borderW) " w" (dispW + 2 * borderW) " h" (dispH + 2 * borderW))
+    RepaintPin(g.Hwnd)
     DpiLeave(prev)
 
-    PinWindows[g.Hwnd] := {
-        gui: g,
-        pic: pic,
-        pBitmap: pBitmap,
-        hBitmap: hbm,
-        origW: w,
-        origH: h,
-        scale: 1.0,
-        alpha: 255,
-        clickThrough: false,
-        borderW: borderW
-    }
+    if IsObject(histItem)
+        histItem.hwnd := g.Hwnd
     PinsHidden := false
     RefreshSettingsStatus()
+    RefreshPinHistoryUi()
     return g.Hwnd
 }
 
@@ -1603,29 +2076,14 @@ SetPinScale(hwnd, newScale) {
     newW := Max(24, Round(pin.origW * newScale))
     newH := Max(24, Round(pin.origH * newScale))
     pin.scale := newScale
-
-    if (newW = pin.origW && newH = pin.origH) {
-        hbm := Gdip.CreateHBitmap(pin.pBitmap)
-    } else {
-        pScaled := Gdip.ScaleBitmap(pin.pBitmap, newW, newH)
-        if !pScaled
-            return
-        hbm := Gdip.CreateHBitmap(pScaled)
-        Gdip.Dispose(pScaled)
-    }
-    if !hbm
+    if !BuildPinSurface(pin, newW, newH)
         return
 
     prev := DpiEnter()
-    pin.pic.Move(pin.borderW, pin.borderW, newW, newH)
-    oldHbm := pin.hBitmap
-    SendMessage(0x0172, 0, hbm, pin.pic.Hwnd) ; STM_SETIMAGE, IMAGE_BITMAP
-    pin.hBitmap := hbm
-    if oldHbm
-        DllCall("DeleteObject", "Ptr", oldHbm)
     wx := 0, wy := 0
     pin.gui.GetPos(&wx, &wy)
     pin.gui.Show("NA x" wx " y" wy " w" (newW + 2 * pin.borderW) " h" (newH + 2 * pin.borderW))
+    RepaintPin(hwnd)
     DpiLeave(prev)
     Tip("贴图缩放 " Round(newScale * 100) "%")
 }
@@ -1649,14 +2107,15 @@ TogglePinClickThrough(hwnd) {
     if pin.clickThrough {
         try WinSetExStyle("+0x20", hwnd)
         try WinSetExStyle("+0x8000000", hwnd)
-        pin.gui.BackColor := "10B981"
+        RepaintPin(hwnd)
         Tip("该贴图已开启鼠标穿透（可在托盘/设置中取消）")
     } else {
         try WinSetExStyle("-0x20", hwnd)
         try WinSetExStyle("-0x8000000", hwnd)
-        pin.gui.BackColor := "38BDF8"
+        RepaintPin(hwnd)
         Tip("已取消该贴图鼠标穿透")
     }
+    RefreshPinHistoryUi()
 }
 
 ClearAllPinsClickThrough(*) {
@@ -1667,11 +2126,251 @@ ClearAllPinsClickThrough(*) {
             pin.clickThrough := false
             try WinSetExStyle("-0x20", hwnd)
             try WinSetExStyle("-0x8000000", hwnd)
-            pin.gui.BackColor := "38BDF8"
+            RepaintPin(hwnd)
             n++
         }
     }
+    RefreshPinHistoryUi()
     Tip(n > 0 ? "已取消 " n " 张贴图的鼠标穿透" : "当前没有处于穿透状态的贴图")
+}
+
+HidePin(hwnd) {
+    global PinWindows
+    if !PinWindows.Has(hwnd)
+        return
+    pin := PinWindows[hwnd]
+    try {
+        pin.gui.GetPos(&wx, &wy)
+        pin.lastX := wx + pin.borderW
+        pin.lastY := wy + pin.borderW
+        if IsObject(pin.histItem) {
+            pin.histItem.lastX := pin.lastX
+            pin.histItem.lastY := pin.lastY
+        }
+    }
+    pin.hidden := true
+    try pin.gui.Hide()
+    RefreshSettingsStatus()
+    RefreshPinHistoryUi()
+}
+
+ShowPin(hwnd) {
+    global PinWindows, PinsHidden
+    if !PinWindows.Has(hwnd)
+        return
+    pin := PinWindows[hwnd]
+    pin.hidden := false
+    try pin.gui.Show("NA")
+    RepaintPin(hwnd)
+    PinsHidden := false
+    RefreshSettingsStatus()
+    RefreshPinHistoryUi()
+}
+
+ShowPinByHist(item) {
+    global PinWindows
+    if !IsObject(item)
+        return 0
+    if (item.hwnd && PinWindows.Has(item.hwnd)) {
+        ShowPin(item.hwnd)
+        return item.hwnd
+    }
+    if !FileExist(item.path) {
+        Tip("历史图片文件不存在")
+        return 0
+    }
+    pBmp := Gdip.LoadFile(item.path)
+    if !pBmp {
+        Tip("读取历史图片失败")
+        return 0
+    }
+    return CreatePinWindow(pBmp, item.lastX, item.lastY, item)
+}
+
+TogglePinByHist(item) {
+    global PinWindows
+    if !IsObject(item)
+        return
+    if (item.hwnd && PinWindows.Has(item.hwnd) && !PinWindows[item.hwnd].hidden) {
+        HidePin(item.hwnd)
+        Tip("已隐藏该贴图")
+    } else {
+        ShowPinByHist(item)
+        Tip("已显示置顶贴图")
+    }
+}
+
+ToggleHistClickThrough(item) {
+    global PinWindows
+    if !IsObject(item)
+        return
+    hwnd := (item.hwnd && PinWindows.Has(item.hwnd)) ? item.hwnd : ShowPinByHist(item)
+    if hwnd
+        TogglePinClickThrough(hwnd)
+}
+
+CopyHistToClipboard(item) {
+    global PinWindows
+    if !IsObject(item)
+        return
+    if (item.hwnd && PinWindows.Has(item.hwnd)) {
+        CopyPinToClipboard(item.hwnd)
+        return
+    }
+    pBmp := Gdip.LoadFile(item.path)
+    if !pBmp {
+        Tip("读取图片失败")
+        return
+    }
+    ok := Gdip.ToClipboard(pBmp)
+    Gdip.Dispose(pBmp)
+    Tip(ok ? "已复制图片到剪贴板" : "复制到剪贴板失败")
+}
+
+SaveHistToPng(item) {
+    global PinWindows, SettingsGui
+    if !IsObject(item)
+        return
+    if (item.hwnd && PinWindows.Has(item.hwnd)) {
+        SavePinToPng(item.hwnd)
+        return
+    }
+    defaultName := A_Desktop "\ClickThrough_" FormatTime(A_Now, "yyyyMMdd_HHmmss") ".png"
+    if SettingsGui
+        try SettingsGui.Opt("-AlwaysOnTop")
+    path := FileSelect("S16", defaultName, "另存贴图为 PNG", "PNG 图片 (*.png)")
+    if SettingsGui
+        try SettingsGui.Opt("+AlwaysOnTop")
+    if (path = "")
+        return
+    if !RegExMatch(path, "i)\.png$")
+        path .= ".png"
+    try {
+        FileCopy(item.path, path, true)
+        Tip("已保存：" path)
+    } catch as e {
+        MsgBox("保存失败：" e.Message, "ClickThrough", "Icon! T6")
+    }
+}
+
+DeleteHistoryItem(item) {
+    global PinHistory, PinWindows, SelectedHistId
+    if !IsObject(item)
+        return
+    if (item.hwnd && PinWindows.Has(item.hwnd))
+        ClosePin(item.hwnd)
+    try FileDelete(item.path)
+    for idx, it in PinHistory {
+        if (it.id = item.id) {
+            PinHistory.RemoveAt(idx)
+            break
+        }
+    }
+    if (SelectedHistId = item.id)
+        SelectedHistId := ""
+    RefreshSettingsStatus()
+    RefreshPinHistoryUi()
+    Tip("已删除该条截图记录")
+}
+
+ClearPinHistory(*) {
+    global PinHistory, SettingsGui, SelectedHistId, APPNAME
+    if (PinHistory.Length = 0)
+        return
+    if SettingsGui
+        try SettingsGui.Opt("-AlwaysOnTop")
+    r := MsgBox("确定清空全部 " PinHistory.Length " 条截图历史记录吗？`n（将同时关闭当前显示的所有贴图）", APPNAME, "Icon? YesNo Default2 T15")
+    if SettingsGui
+        try SettingsGui.Opt("+AlwaysOnTop")
+    if (r != "Yes")
+        return
+    CloseAllPins()
+    for item in PinHistory
+        try FileDelete(item.path)
+    PinHistory := []
+    SelectedHistId := ""
+    RefreshSettingsStatus()
+    RefreshPinHistoryUi()
+    Tip("已清空截图历史")
+}
+
+LoadPinHistory() {
+    global PinHistDir, PinHistory, PinHistMax
+    PinHistory := []
+    if !DirExist(PinHistDir)
+        return
+    files := []
+    loop files, PinHistDir "\pin_*.png"
+        files.Push(A_LoopFileName)
+    ; 按文件名降序（最新在前）
+    n := files.Length
+    loop n {
+        i := A_Index
+        loop n - i {
+            j := A_Index
+            if (StrCompare(files[j], files[j + 1]) < 0) {
+                tmp := files[j]
+                files[j] := files[j + 1]
+                files[j + 1] := tmp
+            }
+        }
+    }
+    for idx, fname in files {
+        full := PinHistDir "\" fname
+        if (idx > PinHistMax) {
+            try FileDelete(full)
+            continue
+        }
+        timeStr := "", srcLabel := "截图", w := 0, h := 0
+        if RegExMatch(fname, "^pin_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})_\d+_(snip|clip)_(\d+)x(\d+)\.png$", &m) {
+            timeStr := m[2] "-" m[3] " " m[4] ":" m[5] ":" m[6]
+            srcLabel := (m[7] = "snip") ? "框选截图" : "剪贴板"
+            w := Integer(m[8]), h := Integer(m[9])
+        } else {
+            try timeStr := FormatTime(FileGetTime(full, "M"), "MM-dd HH:mm:ss")
+            pBmp := Gdip.LoadFile(full)
+            if pBmp {
+                Gdip.GetSize(pBmp, &w, &h)
+                Gdip.Dispose(pBmp)
+            }
+        }
+        PinHistory.Push({ id: fname, path: full, timeStr: timeStr, source: srcLabel, w: w, h: h, hwnd: 0, lastX: "", lastY: "" })
+    }
+}
+
+AddPinHistory(pBitmap, srcTag) {
+    global PinHistDir, PinHistory, PinHistMax, SelectedHistId
+    if !DirExist(PinHistDir)
+        try DirCreate(PinHistDir)
+    Gdip.GetSize(pBitmap, &w, &h)
+    stamp := FormatTime(A_Now, "yyyyMMdd_HHmmss")
+    tick := Format("{:04}", Mod(A_TickCount, 10000))
+    fname := "pin_" stamp "_" tick "_" srcTag "_" w "x" h ".png"
+    full := PinHistDir "\" fname
+    Gdip.SavePng(pBitmap, full)
+
+    item := {
+        id: fname,
+        path: full,
+        timeStr: FormatTime(A_Now, "MM-dd HH:mm:ss"),
+        source: (srcTag = "snip") ? "框选截图" : "剪贴板",
+        w: w,
+        h: h,
+        hwnd: 0,
+        lastX: "",
+        lastY: ""
+    }
+    PinHistory.InsertAt(1, item)
+    SelectedHistId := item.id
+
+    while (PinHistory.Length > PinHistMax) {
+        old := PinHistory[PinHistory.Length]
+        if (old.hwnd && PinWindows.Has(old.hwnd))
+            break
+        try FileDelete(old.path)
+        PinHistory.Pop()
+    }
+    return item
 }
 
 CopyPinToClipboard(hwnd) {
@@ -1730,6 +2429,7 @@ ShowPinContextMenu(hwnd) {
     m.Add("复制到剪贴板`tCtrl+C", (*) => CopyPinToClipboard(hwnd))
     m.Add("另存为 PNG…`tCtrl+S", (*) => SavePinToPng(hwnd))
     m.Add()
+    m.Add("隐藏此贴图（保留在历史）", (*) => HidePin(hwnd))
     m.Add("关闭此贴图`tEsc", (*) => ClosePin(hwnd))
     m.Add("关闭全部贴图", (*) => CloseAllPins())
     m.Show()
@@ -1741,29 +2441,66 @@ PinFromClipboard(*) {
         Tip("剪贴板里没有图片（或图片文件路径）")
         return
     }
-    hwnd := CreatePinWindow(pBmp)
+    Gdip.GetSize(pBmp, &w, &h)
+    item := AddPinHistory(pBmp, "clip")
+    hwnd := CreatePinWindow(pBmp, "", "", item)
     if hwnd {
-        Log("剪贴板贴图成功")
+        Log("剪贴板贴图成功 " w "x" h)
         Tip("已从剪贴板置顶贴图（双击/Esc 关闭，滚轮缩放）")
     }
 }
 
 ToggleAllPinsVisible(*) {
-    global PinWindows, PinsHidden
-    if (PinWindows.Count = 0) {
-        Tip("当前没有贴图")
+    global PinWindows, PinHistory, PinsHidden
+    visCnt := 0, hidCnt := 0
+    for _, pin in PinWindows {
+        if pin.hidden
+            hidCnt++
+        else
+            visCnt++
+    }
+    if (visCnt > 0) {
+        for hwnd in PinWindows {
+            try {
+                if !PinWindows[hwnd].hidden {
+                    PinWindows[hwnd].gui.GetPos(&wx, &wy)
+                    PinWindows[hwnd].lastX := wx + PinWindows[hwnd].borderW
+                    PinWindows[hwnd].lastY := wy + PinWindows[hwnd].borderW
+                    if IsObject(PinWindows[hwnd].histItem) {
+                        PinWindows[hwnd].histItem.lastX := PinWindows[hwnd].lastX
+                        PinWindows[hwnd].histItem.lastY := PinWindows[hwnd].lastY
+                    }
+                    PinWindows[hwnd].hidden := true
+                    PinWindows[hwnd].gui.Hide()
+                }
+            }
+        }
+        PinsHidden := true
+        RefreshSettingsStatus()
+        RefreshPinHistoryUi()
+        Tip("已隐藏 " visCnt " 张贴图（Ctrl+Alt+H 恢复）")
         return
     }
-    PinsHidden := !PinsHidden
-    for hwnd, pin in PinWindows {
-        try {
-            if PinsHidden
-                pin.gui.Hide()
-            else
-                pin.gui.Show("NA")
+    if (hidCnt > 0) {
+        for hwnd in PinWindows {
+            try {
+                PinWindows[hwnd].hidden := false
+                PinWindows[hwnd].gui.Show("NA")
+                RepaintPin(hwnd)
+            }
         }
+        PinsHidden := false
+        RefreshSettingsStatus()
+        RefreshPinHistoryUi()
+        Tip("已显示 " hidCnt " 张贴图")
+        return
     }
-    Tip(PinsHidden ? "已隐藏全部贴图（Ctrl+Alt+H 恢复）" : "已显示全部贴图")
+    if (PinHistory.Length > 0) {
+        ShowPinByHist(PinHistory[1])
+        Tip("已恢复显示最近一张历史贴图")
+        return
+    }
+    Tip("当前没有贴图或历史截图")
 }
 
 ClosePin(hwnd) {
@@ -1771,13 +2508,26 @@ ClosePin(hwnd) {
     if !PinWindows.Has(hwnd)
         return
     pin := PinWindows[hwnd]
+    try {
+        pin.gui.GetPos(&wx, &wy)
+        if IsObject(pin.histItem) {
+            pin.histItem.lastX := wx + pin.borderW
+            pin.histItem.lastY := wy + pin.borderW
+            pin.histItem.hwnd := 0
+        }
+    }
     PinWindows.Delete(hwnd)
-    try SendMessage(0x0172, 0, 0, pin.pic.Hwnd)
     try pin.gui.Destroy()
-    if pin.hBitmap
-        try DllCall("DeleteObject", "Ptr", pin.hBitmap)
+    if pin.hdcDisp {
+        if pin.oldDisp
+            try DllCall("SelectObject", "Ptr", pin.hdcDisp, "Ptr", pin.oldDisp)
+        try DllCall("DeleteDC", "Ptr", pin.hdcDisp)
+    }
+    if pin.hbmDisp
+        try DllCall("DeleteObject", "Ptr", pin.hbmDisp)
     Gdip.Dispose(pin.pBitmap)
     RefreshSettingsStatus()
+    RefreshPinHistoryUi()
 }
 
 CloseAllPins(*) {
@@ -1791,6 +2541,7 @@ CloseAllPins(*) {
         ClosePin(hwnd)
     PinsHidden := false
     RefreshSettingsStatus()
+    RefreshPinHistoryUi()
 }
 
 ;==================================================================

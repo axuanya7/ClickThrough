@@ -87,6 +87,16 @@ for name in OwnFiles {
     if FileExist(f)
         try FileDelete(f)
 }
+histDir := InstallDir "\pin-history"
+if DirExist(histDir) {
+    loop files, histDir "\pin_*.png"
+        try FileDelete(A_LoopFileFullPath)
+    histRem := 0
+    loop files, histDir "\*", "FD"
+        histRem++
+    if (histRem = 0)
+        try DirDelete(histDir, false)
+}
 
 ;--- 5. 目录是空的才删，非空说明里面还有用户自己的东西，保留 ---
 remaining := 0

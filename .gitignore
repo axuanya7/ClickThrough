@@ -7,6 +7,7 @@ overlay-config.ini
 overlay-heartbeat.txt
 overlay-log.txt
 unlock-log.txt
+pin-history/
 
 # 构建脚本和图标生成器只在本地用，不进仓库
 /build.ps1
