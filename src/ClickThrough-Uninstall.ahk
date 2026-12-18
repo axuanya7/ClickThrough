@@ -91,6 +91,7 @@ histDir := InstallDir "\pin-history"
 if DirExist(histDir) {
     loop files, histDir "\pin_*.png"
         try FileDelete(A_LoopFileFullPath)
+    try FileDelete(histDir "\pin-meta.ini")
     histRem := 0
     loop files, histDir "\*", "FD"
         histRem++
